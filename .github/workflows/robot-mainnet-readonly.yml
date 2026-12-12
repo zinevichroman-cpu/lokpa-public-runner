@@ -1,0 +1,50 @@
+name: Robot Mainnet read-only Windows integration
+on:
+  push:
+    branches: [robot-testnet-sdk-20261212]
+    paths: ['.github/workflows/robot-mainnet-readonly.yml']
+permissions:
+  contents: read
+jobs:
+  mainnet:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install hyperliquid-python-sdk==0.24.1
+      - name: Real spot data and order serialization (no submission)
+        shell: pwsh
+        run: |
+          @'
+          import json, time, statistics, urllib.request, tkinter, importlib.metadata
+          from decimal import Decimal as D, ROUND_DOWN
+          from hyperliquid.info import Info
+          URL="https://api.hyperliquid.xyz"
+          def read(p):
+              req=urllib.request.Request(URL+"/info", data=json.dumps(p).encode(), headers={"Content-Type":"application/json"})
+              with urllib.request.urlopen(req,timeout=30) as r: return json.load(r)
+          root=tkinter.Tk(); root.withdraw(); root.update(); print("WINDOWS TK",root.tk.call("info","patchlevel")); root.destroy()
+          print("SDK VERSION",importlib.metadata.version("hyperliquid-python-sdk"))
+          meta=read({"type":"spotMeta"})
+          tokens={x["index"]:x for x in meta["tokens"]}
+          info=Info(URL,skip_ws=True,spot_meta=meta,timeout=30)
+          H=3600000
+          for base in ("UBTC","UETH"):
+              p,=[x for x in meta["universe"] if [tokens[i]["name"] for i in x["tokens"]]==[base,"USDC"]]
+              coin=p["name"]; dec=tokens[p["tokens"][0]]["szDecimals"]
+              assert info.name_to_asset(coin)==10000+p["index"]
+              now=int(time.time()*1000); hour=now//H*H
+              rows=read({"type":"candleSnapshot","req":{"coin":coin,"interval":"1h","startTime":hour-350*H,"endTime":now}})
+              rows=sorted([r for r in rows if int(r["T"])<hour],key=lambda r:int(r["t"]))
+              assert len(rows)>=336 and rows[-1]["t"]==hour-H and all(b["t"]-a["t"]==H for a,b in zip(rows,rows[1:]))
+              cs=[float(r["c"]) for r in rows]; hi=[float(r["h"]) for r in rows]; lo=[float(r["l"]) for r in rows]
+              fast=statistics.mean(cs[-72:]); slow=statistics.mean(cs[-336:]); upper=max(hi[-121:-1]); lower=min(lo[-49:-1])
+              book=read({"type":"l2Book","coin":coin}); bid=D(book["levels"][0][0]["px"]); ask=D(book["levels"][1][0]["px"])
+              spread=(ask-bid)/bid
+              size=min(D("17.01")/D("1.0015")/ask,D(book["levels"][1][0]["sz"])).quantize(D(1).scaleb(-dec),rounding=ROUND_DOWN)
+              print("LIVE",json.dumps(dict(base=base,coin=coin,asset=info.name_to_asset(coin),candles=len(rows),last_closed=rows[-1]["t"],bid=str(bid),ask=str(ask),spread_pct=str(spread*100),buy=cs[-1]>upper and fast>slow,sell=cs[-1]<lower or fast<slow,illustrative_notional=str(size*ask),book_age_ms=int(time.time()*1000)-book["time"])))
+          print("READ ONLY COMPLETE; no credentials, no order submission, no funds moved")
+          '@ | Set-Content -Encoding utf8 mainnet_read.py
+          python mainnet_read.py
