@@ -1,0 +1,51 @@
+name: Robot Testnet SDK smoke
+on:
+  push:
+    branches: [robot-testnet-sdk-20261212]
+    paths: ['.github/workflows/robot-testnet-sdk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install official SDK
+        run: python -m pip install hyperliquid-python-sdk
+      - name: SDK signature and public testnet read
+        shell: pwsh
+        run: |
+          @'
+          import inspect, json, urllib.request, importlib.metadata
+          from eth_account import Account
+          from hyperliquid.exchange import Exchange
+          from hyperliquid.utils.types import Cloid
+          from hyperliquid.utils.signing import sign_l1_action, order_request_to_order_wire, order_wires_to_order_action
+          from hyperliquid.utils.constants import TESTNET_API_URL
+          print("SDK", importlib.metadata.version("hyperliquid-python-sdk"))
+          print("Exchange init", inspect.signature(Exchange))
+          print("Exchange order", inspect.signature(Exchange.order))
+          assert "account_address" in inspect.signature(Exchange).parameters
+          assert "timeout" in inspect.signature(Exchange).parameters
+          assert "cloid" in inspect.signature(Exchange.order).parameters
+          assert TESTNET_API_URL == "https://api.hyperliquid-testnet.xyz"
+          cloid = Cloid.from_str("0x" + "1" * 32)
+          wire = order_request_to_order_wire({"coin":"UBTC","is_buy":True,"sz":0.00024,"limit_px":50000.0,"order_type":{"limit":{"tif":"Ioc"}},"reduce_only":False,"cloid":cloid}, 10042)
+          action = order_wires_to_order_action([wire])
+          import time
+          sig = sign_l1_action(Account.create(), action, None, int(time.time()*1000), None, False)
+          assert all(k in sig for k in ("r","s","v"))
+          print("OFFLINE TESTNET ORDER SIGNATURE PASS (ephemeral key, not printed; never transmitted)")
+          req=urllib.request.Request(TESTNET_API_URL+"/info", data=b'{"type":"spotMeta"}', headers={"Content-Type":"application/json"})
+          with urllib.request.urlopen(req, timeout=30) as r: meta=json.load(r)
+          names={x["index"]:x["name"] for x in meta["tokens"]}
+          pairs=[(p["name"],[names[i] for i in p["tokens"]]) for p in meta["universe"]]
+          print("TESTNET READ PASS, pairs:",len(pairs))
+          print("UBTC/USDC", [p for p in pairs if p[1]==["UBTC","USDC"]])
+          print("No orders submitted, no wallet credentials used.")
+          '@ | Set-Content -Encoding utf8 smoke_robot.py
+          python smoke_robot.py
