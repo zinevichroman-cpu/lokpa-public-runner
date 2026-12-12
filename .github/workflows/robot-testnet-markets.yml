@@ -1,0 +1,43 @@
+name: Robot Testnet spot market discovery
+on:
+  push:
+    branches: [robot-testnet-sdk-20261212]
+    paths: ['.github/workflows/robot-testnet-markets.yml']
+permissions:
+  contents: read
+jobs:
+  markets:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Discover BTC and ETH spot pairs and read order books
+        shell: pwsh
+        run: |
+          @'
+          import json, urllib.request, time
+          def read(p):
+              req=urllib.request.Request("https://api.hyperliquid-testnet.xyz/info",data=json.dumps(p).encode(),headers={"Content-Type":"application/json"})
+              with urllib.request.urlopen(req,timeout=25) as r: return json.load(r)
+          m=read({"type":"spotMeta"}); tokens={t["index"]:t for t in m["tokens"]}
+          candidates=[]
+          for p in m["universe"]:
+              a,b=[tokens[i] for i in p["tokens"]]
+              if b["name"]=="USDC" and ("BTC" in a["name"].upper() or "ETH" in a["name"].upper()):
+                  candidates.append((p,a,b))
+          print("CANDIDATE COUNT",len(candidates))
+          candidates.sort(key=lambda x:(x[1]["name"] not in ("BTC","WBTC","UBTC","ETH","WETH","UETH"),x[0]["index"]))
+          for p,a,b in candidates[:20]:
+              try:
+                  book=read({"type":"l2Book","coin":p["name"]})
+                  levels=book.get("levels",[]) if book else []
+                  bid=levels[0][0]["px"] if len(levels)>1 and levels[0] else None
+                  ask=levels[1][0]["px"] if len(levels)>1 and levels[1] else None
+                  age=int(time.time()*1000)-book["time"] if book and "time" in book else None
+                  print("MARKET",json.dumps({"coin":p["name"],"base":a["name"],"quote":b["name"],"canonical":p.get("isCanonical"),"szDecimals":a["szDecimals"],"bid":bid,"ask":ask,"age_ms":age}))
+              except Exception as exc: print("READ ERROR",p["name"],type(exc).__name__)
+          print("READ ONLY: no orders or private keys.")
+          '@ | Set-Content -Encoding utf8 markets.py
+          python markets.py
